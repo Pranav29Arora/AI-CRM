@@ -26,7 +26,6 @@
 - [Mathematical Pricing Safeguard Model](#mathematical-pricing-safeguard-model)
 - [Technology Stack](#technology-stack)
 - [REST API Reference](#rest-api-reference)
-- [Academic IEEE Project Report](#academic-ieee-project-report)
 
 ---
 
@@ -251,17 +250,6 @@ $$P_{\text{counter}} = \max\left(F_i, \; \left\lfloor \frac{P_{\text{offer}} + 2
 | `GET` | `/api/negotiations` | Retrieve historic negotiation records |
 | `POST` | `/api/negotiations` | Record negotiation round with tactic notes |
 | `PUT` | `/api/negotiations/:id/approve` | Authorize viable deal |
-
----
-
-## Academic IEEE Project Report
-
-A comprehensive, publication-grade academic report detailing the system architecture, mathematical concession proofs, component workflows, and test bench evaluations is available directly in this repository:
-
-- 📄 **LaTeX Source (IEEEtran Conference Format)**: [`AI_CRM_Project_Report.tex`](AI_CRM_Project_Report.tex)
-- 📝 **Markdown Mirror**: [`IEEE_PROJECT_REPORT.md`](IEEE_PROJECT_REPORT.md)
-
-*Authored by **Pranav Arora**, Department of Artificial Intelligence and Future Technologies, Chitkara University, Punjab, India.*
 
 ---
 
