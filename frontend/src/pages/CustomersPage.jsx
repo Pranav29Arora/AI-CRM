@@ -89,6 +89,7 @@ export const CustomersPage = () => {
     'Qualified',
     'Under Negotiation',
     'Closed Won',
+    'Deal Rejected',
     'Inactive',
   ];
 
@@ -409,6 +410,9 @@ export const CustomersPage = () => {
         return 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25';
       case 'Closed Won':
         return 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-sm shadow-emerald-500/10 font-bold';
+      case 'Deal Rejected':
+      case 'Rejected':
+        return 'bg-rose-500/20 text-rose-300 border-rose-500/40 shadow-sm shadow-rose-500/10 font-bold';
       default:
         return 'bg-slate-800 text-slate-400 border-slate-700';
     }
@@ -1009,6 +1013,7 @@ export const CustomersPage = () => {
 
                     <span className={`px-2.5 py-1 text-[11px] font-bold rounded-full border flex items-center gap-1 ${getStatusBadge(customer.leadStatus)}`}>
                       {customer.leadStatus === 'Closed Won' && <Trophy className="w-3.5 h-3.5 text-amber-300" />}
+                      {(customer.leadStatus === 'Deal Rejected' || customer.leadStatus === 'Rejected') && <AlertCircle className="w-3.5 h-3.5 text-rose-400" />}
                       <span>{customer.leadStatus}</span>
                     </span>
                   </div>
@@ -1089,17 +1094,25 @@ export const CustomersPage = () => {
                     )}
                   </div>
 
-                  {/* Notes & Closed Won Deal Summary preview */}
+                  {/* Notes & Closed Won / Deal Rejected Summary preview */}
                   {customer.notes && (
                     <div className={`text-xs mb-4 p-3 rounded-xl border ${
                       customer.leadStatus === 'Closed Won'
                         ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                        : (customer.leadStatus === 'Deal Rejected' || customer.leadStatus === 'Rejected')
+                        ? 'bg-rose-950/30 border-rose-500/30 text-rose-200'
                         : 'bg-slate-950/40 border-slate-800/60 text-slate-400'
                     }`}>
                       {customer.leadStatus === 'Closed Won' && (
                         <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block mb-1 flex items-center gap-1">
                           <Trophy className="w-3 h-3 text-amber-300" />
                           Closed Won Deal Summary:
+                        </span>
+                      )}
+                      {(customer.leadStatus === 'Deal Rejected' || customer.leadStatus === 'Rejected') && (
+                        <span className="text-[10px] font-bold text-rose-400 uppercase tracking-wider block mb-1 flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3 text-rose-400" />
+                          Deal Rejected Summary (Margin Protected):
                         </span>
                       )}
                       <p className="line-clamp-2 leading-relaxed">
@@ -1475,6 +1488,8 @@ export const CustomersPage = () => {
                   <div className={`p-3.5 rounded-2xl border text-xs ${
                     customerDetails.leadStatus === 'Closed Won'
                       ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-100 shadow-lg shadow-emerald-950/40'
+                      : (customerDetails.leadStatus === 'Deal Rejected' || customerDetails.leadStatus === 'Rejected')
+                      ? 'bg-rose-950/40 border-rose-500/40 text-rose-100 shadow-lg shadow-rose-950/40'
                       : 'bg-slate-900/60 border-slate-800 text-slate-300'
                   }`}>
                     <strong className="block mb-1.5 font-bold flex items-center gap-1.5 text-white">
@@ -1482,6 +1497,11 @@ export const CustomersPage = () => {
                         <>
                           <Trophy className="w-4 h-4 text-amber-300" />
                           <span className="text-emerald-300">Closed Won Deal Summary & Commercial Record:</span>
+                        </>
+                      ) : (customerDetails.leadStatus === 'Deal Rejected' || customerDetails.leadStatus === 'Rejected') ? (
+                        <>
+                          <AlertCircle className="w-4 h-4 text-rose-400" />
+                          <span className="text-rose-300">Deal Rejected Record (Wholesale Rules Enforced):</span>
                         </>
                       ) : (
                         <span className="text-slate-400">Account Notes:</span>

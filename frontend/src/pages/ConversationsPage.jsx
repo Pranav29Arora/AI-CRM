@@ -39,6 +39,66 @@ import {
 } from 'lucide-react';
 import { aiService } from '../services/aiService';
 
+// Helper to extract the most recent activity timestamp from a conversation
+const getConversationTime = (c) => {
+  if (!c) return 0;
+  if (c.lastMessageTimestamp) {
+    const t = new Date(c.lastMessageTimestamp).getTime();
+    if (!isNaN(t) && t > 0) return t;
+  }
+  if (Array.isArray(c.messages) && c.messages.length > 0) {
+    const lastMsg = c.messages[c.messages.length - 1];
+    if (lastMsg && lastMsg.timestamp) {
+      const t = new Date(lastMsg.timestamp).getTime();
+      if (!isNaN(t) && t > 0) return t;
+    }
+  }
+  if (c.updatedAt) {
+    const t = new Date(c.updatedAt).getTime();
+    if (!isNaN(t) && t > 0) return t;
+  }
+  if (c.createdAt) {
+    const t = new Date(c.createdAt).getTime();
+    if (!isNaN(t) && t > 0) return t;
+  }
+  if (c.id && typeof c.id === 'string' && c.id.startsWith('conv-')) {
+    const num = Number(c.id.replace('conv-', ''));
+    if (!isNaN(num) && num > 1000000000000) return num;
+  }
+  return 0;
+};
+
+// Sort conversations chronologically: newest activity first
+const sortConversations = (list) => {
+  if (!Array.isArray(list)) return [];
+  return [...list].sort((a, b) => getConversationTime(b) - getConversationTime(a));
+};
+
+// Natural WhatsApp-style timestamp formatter (e.g. "10:30 AM", "Yesterday", "25 Nov")
+const formatChatTimestamp = (timestamp) => {
+  if (!timestamp) return '';
+  const date = new Date(timestamp);
+  if (isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const isToday = date.toDateString() === now.toDateString();
+
+  const yesterday = new Date();
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday = date.toDateString() === yesterday.toDateString();
+
+  if (isToday) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  if (isYesterday) {
+    return 'Yesterday';
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return date.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+  return date.toLocaleDateString([], { day: 'numeric', month: 'short', year: '2-digit' });
+};
+
 export const ConversationsPage = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -73,6 +133,7 @@ export const ConversationsPage = () => {
   const [summarizing, setSummarizing] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
   const [lockingDeal, setLockingDeal] = useState(false);
+  const [rejectingDeal, setRejectingDeal] = useState(false);
 
   // New Wholesale Conversation Modal
   const [isNewConvModalOpen, setIsNewConvModalOpen] = useState(false);
@@ -93,6 +154,34 @@ export const ConversationsPage = () => {
 
   // Guide toggle
   const [showIntegrationGuide, setShowIntegrationGuide] = useState(false);
+
+  // Chat Search & Quick Filter State
+  const [chatSearch, setChatSearch] = useState('');
+  const [chatFilter, setChatFilter] = useState('all'); // 'all' | 'unread' | 'won' | 'rejected'
+
+  // Memoized, chronologically sorted & filtered conversations
+  const displayedConversations = React.useMemo(() => {
+    let list = sortConversations(conversations);
+
+    if (chatFilter === 'unread') {
+      list = list.filter(c => (c.unreadCount || 0) > 0);
+    } else if (chatFilter === 'won') {
+      list = list.filter(c => c.isDealClosed || c.dealStatus === 'Closed Won');
+    } else if (chatFilter === 'rejected') {
+      list = list.filter(c => c.isDealRejected || c.dealStatus === 'Deal Rejected' || c.dealStatus === 'Rejected');
+    }
+
+    if (chatSearch.trim()) {
+      const q = chatSearch.toLowerCase().trim();
+      list = list.filter(c =>
+        (c.customerName || '').toLowerCase().includes(q) ||
+        (c.customerPhone || '').toLowerCase().includes(q) ||
+        (c.lastMessage || '').toLowerCase().includes(q)
+      );
+    }
+
+    return list;
+  }, [conversations, chatSearch, chatFilter]);
 
   const messagesEndRef = useRef(null);
 
@@ -159,7 +248,7 @@ export const ConversationsPage = () => {
       setCrmCustomers(custs);
       setCrmProducts(prods);
 
-      let targetList = [...convList];
+      let targetList = sortConversations([...convList]);
 
       // If conversations are empty but we have customers in CRM, auto-initiate the first customer's thread
       if (targetList.length === 0 && custs.length > 0) {
@@ -199,6 +288,8 @@ export const ConversationsPage = () => {
           }
         }
       }
+
+      targetList = sortConversations(targetList);
 
       if (!targetConv && targetList.length > 0) {
         targetConv = targetList[0];
@@ -256,7 +347,7 @@ export const ConversationsPage = () => {
 
       // Refresh conversations list
       const updatedList = await whatsappService.getConversations();
-      setConversations(updatedList);
+      setConversations(sortConversations(updatedList));
       setOpeningDraft(null);
     } catch (err) {
       alert("Failed to send opening outreach: " + err.message);
@@ -303,13 +394,13 @@ export const ConversationsPage = () => {
         if (res.evaluation) {
           setConvContext(prev => prev ? { ...prev, evaluation: res.evaluation } : prev);
         }
-        if (res.isDealClosed) {
+        if (res.isDealClosed || res.isDealRejected) {
           await loadConvDetails(activeConvId);
         }
 
         // Refresh list
         const updatedList = await whatsappService.getConversations();
-        setConversations(updatedList);
+        setConversations(sortConversations(updatedList));
       } catch (err) {
         alert("Failed to send buyer roleplay message: " + err.message);
       } finally {
@@ -327,7 +418,7 @@ export const ConversationsPage = () => {
         setActiveConv(updated);
 
         const updatedList = await whatsappService.getConversations();
-        setConversations(updatedList);
+        setConversations(sortConversations(updatedList));
       } catch (err) {
         alert("Failed to send message: " + err.message);
       } finally {
@@ -347,11 +438,30 @@ export const ConversationsPage = () => {
       });
       await loadConvDetails(activeConvId);
       const updatedList = await whatsappService.getConversations();
-      setConversations(updatedList);
+      setConversations(sortConversations(updatedList));
     } catch (err) {
       alert("Failed to lock deal: " + err.message);
     } finally {
       setLockingDeal(false);
+    }
+  };
+
+  // Reject Deal to enforce margin rules or log failed negotiation
+  const handleRejectDeal = async (customReason = null) => {
+    if (!activeConvId) return;
+    try {
+      setRejectingDeal(true);
+      const reason = customReason || (evaluation?.recommendation === 'REJECT'
+        ? `Customer offer of ₹${Number(convContext?.offeredPrice || currentPrice).toLocaleString('en-IN')} is below authorized floor limit (₹${floorPrice.toLocaleString('en-IN')}) and violates wholesale margin rules`
+        : `Wholesale distributor declined offer to defend profit margin`);
+      await whatsappService.rejectDeal(activeConvId, { reason });
+      await loadConvDetails(activeConvId);
+      const updatedList = await whatsappService.getConversations();
+      setConversations(sortConversations(updatedList));
+    } catch (err) {
+      alert("Failed to reject deal: " + err.message);
+    } finally {
+      setRejectingDeal(false);
     }
   };
 
@@ -400,7 +510,7 @@ export const ConversationsPage = () => {
       setIsNewConvModalOpen(false);
 
       const updatedList = await whatsappService.getConversations();
-      setConversations(updatedList);
+      setConversations(sortConversations(updatedList));
       if (conv) {
         handleSelectConversation(conv);
       }
@@ -420,7 +530,7 @@ export const ConversationsPage = () => {
       setIsSimulateModalOpen(false);
 
       const updatedList = await whatsappService.getConversations();
-      setConversations(updatedList);
+      setConversations(sortConversations(updatedList));
 
       if (res.conversation) {
         handleSelectConversation(res.conversation);
@@ -475,8 +585,17 @@ export const ConversationsPage = () => {
   const grossMargin = evaluation?.metrics?.grossMargin ?? 10;
   const grossProfit = evaluation?.metrics?.grossProfit ?? 0;
   const isDealClosed = !!(activeConv?.isDealClosed || convContext?.customer?.leadStatus === 'Closed Won' || activeConv?.dealStatus === 'Closed Won');
-  const closedPrice = activeConv?.closedDealDetails?.finalPrice || convContext?.offeredPrice || currentPrice;
-  const closedQty = activeConv?.closedDealDetails?.quantity || convContext?.quantity || 1;
+  const isDealRejected = !!(
+    activeConv?.isDealRejected ||
+    activeConv?.dealStatus === 'Deal Rejected' ||
+    activeConv?.dealStatus === 'Rejected' ||
+    convContext?.customer?.leadStatus === 'Deal Rejected' ||
+    convContext?.customer?.leadStatus === 'Rejected'
+  );
+  const isBelowFloorOffer = Number(convContext?.offeredPrice || 0) > 0 && Number(convContext?.offeredPrice || 0) < floorPrice;
+  const isUnprofitable = evaluation?.recommendation === 'REJECT' || isBelowFloorOffer;
+  const closedPrice = activeConv?.closedDealDetails?.finalPrice || activeConv?.rejectedDealDetails?.offeredPrice || convContext?.offeredPrice || currentPrice;
+  const closedQty = activeConv?.closedDealDetails?.quantity || activeConv?.rejectedDealDetails?.quantity || convContext?.quantity || 1;
   const closedTotal = activeConv?.closedDealDetails?.totalDealValue || (closedPrice * closedQty);
 
   return (
@@ -609,62 +728,177 @@ export const ConversationsPage = () => {
             </button>
           </div>
 
+          {/* Search Bar & Quick Filter Tabs */}
+          <div className="p-2.5 bg-[#111b21] border-b border-slate-800/80 space-y-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={chatSearch}
+                onChange={(e) => setChatSearch(e.target.value)}
+                placeholder="Search or start new chat..."
+                className="w-full bg-[#202c33] text-xs text-white placeholder-slate-400 pl-8 pr-7 py-1.5 rounded-lg border border-slate-700/50 focus:outline-none focus:border-emerald-500 transition-colors"
+              />
+              {chatSearch && (
+                <button
+                  onClick={() => setChatSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+
+            {/* Quick Filter Tabs */}
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setChatFilter('all')}
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors ${
+                  chatFilter === 'all'
+                    ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/50'
+                    : 'bg-[#202c33] text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                All
+              </button>
+              <button
+                onClick={() => setChatFilter('unread')}
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors flex items-center gap-1 ${
+                  chatFilter === 'unread'
+                    ? 'bg-emerald-600/30 text-emerald-300 border border-emerald-500/50'
+                    : 'bg-[#202c33] text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <span>Unread</span>
+                {conversations.some(c => (c.unreadCount || 0) > 0) && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                )}
+              </button>
+              <button
+                onClick={() => setChatFilter('won')}
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors flex items-center gap-1 ${
+                  chatFilter === 'won'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    : 'bg-[#202c33] text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <span>🏆 Deals Won</span>
+              </button>
+              <button
+                onClick={() => setChatFilter('rejected')}
+                className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold transition-colors flex items-center gap-1 ${
+                  chatFilter === 'rejected'
+                    ? 'bg-rose-500/25 text-rose-300 border border-rose-500/45'
+                    : 'bg-[#202c33] text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <span>❌ Rejected</span>
+              </button>
+            </div>
+          </div>
+
           {/* Conversation List Items */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
-            {conversations.length === 0 ? (
+            {displayedConversations.length === 0 ? (
               <div className="p-8 text-center text-slate-500">
                 <MessageSquare className="w-8 h-8 mx-auto mb-2 text-slate-600 opacity-60" />
-                <p className="text-xs font-semibold text-slate-400 mb-1">No chats active</p>
-                <p className="text-[11px] text-slate-500 leading-relaxed mb-4">
-                  Click 'New Wholesale Thread' to initiate a conversation with a customer from your CRM.
+                <p className="text-xs font-semibold text-slate-400 mb-1">
+                  {chatSearch ? 'No matching chats found' : 'No chats active'}
                 </p>
-                <button
-                  onClick={() => setIsNewConvModalOpen(true)}
-                  className="px-3.5 py-1.5 text-xs font-bold bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/40 rounded-xl"
-                >
-                  + Start First Thread
-                </button>
+                <p className="text-[11px] text-slate-500 leading-relaxed mb-4">
+                  {chatSearch
+                    ? `No customer conversations matched "${chatSearch}".`
+                    : "Click 'Start Chat' to initiate a conversation with a customer from your CRM."}
+                </p>
+                {chatSearch ? (
+                  <button
+                    onClick={() => setChatSearch('')}
+                    className="px-3 py-1 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg"
+                  >
+                    Clear Search
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setIsNewConvModalOpen(true)}
+                    className="px-3.5 py-1.5 text-xs font-bold bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-300 border border-emerald-500/40 rounded-xl"
+                  >
+                    + Start First Thread
+                  </button>
+                )}
               </div>
             ) : (
-              conversations.map((conv) => (
-                <button
-                  key={conv.id}
-                  onClick={() => handleSelectConversation(conv)}
-                  className={`w-full text-left p-3.5 transition-colors flex items-start gap-3 ${
-                    activeConvId === conv.id ? 'bg-[#2a3942]' : 'hover:bg-[#202c33]/60'
-                  }`}
-                >
-                  <div className="w-10 h-10 rounded-full bg-emerald-700 flex items-center justify-center font-bold text-white flex-shrink-0 text-sm shadow-sm">
-                    {conv.customerName.charAt(0)}
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between mb-0.5">
-                      <p className="text-xs font-bold text-white truncate">{conv.customerName}</p>
-                      <span className="text-[10px] text-slate-400 font-mono">
-                        {conv.lastMessageTimestamp
-                          ? new Date(conv.lastMessageTimestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-                          : ''}
-                      </span>
+              displayedConversations.map((conv) => {
+                const isWon = conv.isDealClosed || conv.dealStatus === 'Closed Won';
+                const isRejected = conv.isDealRejected || conv.dealStatus === 'Deal Rejected' || conv.dealStatus === 'Rejected';
+                const formattedTime = formatChatTimestamp(conv.lastMessageTimestamp || conv.updatedAt || conv.createdAt);
+                return (
+                  <button
+                    key={conv.id}
+                    onClick={() => handleSelectConversation(conv)}
+                    className={`w-full text-left p-3.5 transition-colors flex items-start gap-3 ${
+                      activeConvId === conv.id ? 'bg-[#2a3942]' : 'hover:bg-[#202c33]/60'
+                    }`}
+                  >
+                    <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-white flex-shrink-0 text-sm shadow-sm ${
+                      isWon
+                        ? 'bg-gradient-to-br from-amber-600 to-amber-800 border border-amber-400/30'
+                        : isRejected
+                        ? 'bg-gradient-to-br from-rose-800 to-rose-950 border border-rose-500/40 text-rose-200'
+                        : 'bg-emerald-700'
+                    }`}>
+                      {conv.customerName.charAt(0)}
                     </div>
-                    <p className="text-[11px] text-slate-400 truncate">{conv.lastMessage || 'No messages yet'}</p>
-                    <div className="flex items-center justify-between mt-0.5">
-                      <span className="text-[10px] text-slate-500 font-mono">{conv.customerPhone}</span>
-                      {conv.messages && conv.messages.length === 0 && (
-                        <span className="text-[9px] text-emerald-400 font-semibold bg-emerald-950/70 px-1.5 py-0.2 rounded border border-emerald-500/30">
-                          Ready for Opener
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between mb-0.5">
+                        <div className="flex items-center gap-1.5 min-w-0 pr-1">
+                          <p className="text-xs font-bold text-white truncate">{conv.customerName}</p>
+                          {isWon && (
+                            <span className="text-[9px] font-bold text-amber-300 bg-amber-950/80 px-1 py-0.2 rounded border border-amber-500/40 flex-shrink-0">
+                              🏆 Won
+                            </span>
+                          )}
+                          {isRejected && (
+                            <span className="text-[9px] font-bold text-rose-300 bg-rose-950/80 px-1 py-0.2 rounded border border-rose-500/40 flex-shrink-0">
+                              ❌ Rejected
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-mono flex-shrink-0">
+                          {formattedTime}
                         </span>
-                      )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 truncate">{conv.lastMessage || 'No messages yet'}</p>
+                      <div className="flex items-center justify-between mt-1">
+                        <span className="text-[10px] text-slate-500 font-mono">{conv.customerPhone}</span>
+                        {conv.messages && conv.messages.length === 0 ? (
+                          <span className="text-[9px] text-emerald-400 font-semibold bg-emerald-950/70 px-1.5 py-0.2 rounded border border-emerald-500/30">
+                            Ready for Opener
+                          </span>
+                        ) : isWon ? (
+                          <span className="text-[9px] text-amber-400 font-semibold bg-amber-950/50 px-1.5 py-0.2 rounded">
+                            Deal Closed
+                          </span>
+                        ) : isRejected ? (
+                          <span className="text-[9px] text-rose-400 font-semibold bg-rose-950/70 px-1.5 py-0.2 rounded border border-rose-500/30">
+                            Deal Rejected
+                          </span>
+                        ) : (
+                          <span className="text-[9px] text-slate-400 font-medium bg-slate-800/80 px-1.5 py-0.2 rounded">
+                            Negotiating
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
 
-                  {conv.unreadCount > 0 && (
-                    <span className="px-1.5 py-0.5 text-[9px] font-bold rounded-full bg-emerald-500 text-slate-950">
-                      {conv.unreadCount}
-                    </span>
-                  )}
-                </button>
-              ))
+                    {conv.unreadCount > 0 && (
+                      <span className="px-1.5 py-0.5 text-[9px] font-bold rounded-full bg-emerald-500 text-slate-950">
+                        {conv.unreadCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
@@ -681,6 +915,18 @@ export const ConversationsPage = () => {
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-xs font-bold text-white">{activeConv.customerName}</h3>
+                    {isDealClosed && (
+                      <span className="px-2 py-0.2 text-[9px] font-bold rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
+                        <Trophy className="w-2.5 h-2.5 text-amber-300" />
+                        <span>Closed Won</span>
+                      </span>
+                    )}
+                    {isDealRejected && (
+                      <span className="px-2 py-0.2 text-[9px] font-bold rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1">
+                        <AlertTriangle className="w-2.5 h-2.5 text-rose-400" />
+                        <span>Deal Rejected</span>
+                      </span>
+                    )}
                     {roleplayMode === 'buyer_roleplay' ? (
                       <span className="px-2 py-0.2 text-[9px] font-bold rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
                         🎭 Roleplaying as Buyer
@@ -779,27 +1025,58 @@ export const ConversationsPage = () => {
                     {evaluation?.recommendation || 'GUARDED'}
                   </span>
 
-                  {/* Closed Won Badge or Lock Deal Action Button */}
+                  {/* Closed Won Badge, Rejected Badge, or Action Buttons */}
                   {isDealClosed ? (
                     <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-xs shadow-md shadow-emerald-500/20">
                       <Trophy className="w-3.5 h-3.5 text-amber-300" />
                       <span>CLOSED WON</span>
                     </div>
+                  ) : isDealRejected ? (
+                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 font-bold text-xs shadow-md shadow-rose-500/20">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                      <span>DEAL REJECTED</span>
+                    </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={handleLockDeal}
-                      disabled={lockingDeal}
-                      className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md shadow-emerald-600/30 transition-all hover:scale-[1.02] disabled:opacity-50"
-                      title="Lock deal at current price and mark customer Closed Won in Customers page & Dashboard"
-                    >
-                      {lockingDeal ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
+                    <div className="flex items-center gap-1.5">
+                      {isUnprofitable ? (
+                        <button
+                          type="button"
+                          onClick={() => handleRejectDeal()}
+                          disabled={rejectingDeal}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-600/80 hover:bg-rose-500 text-white font-bold text-xs shadow-md shadow-rose-600/30 transition-all hover:scale-[1.02] disabled:opacity-50"
+                          title="Reject unprofitable sub-floor offer to enforce margin rules"
+                        >
+                          {rejectingDeal ? <Loader2 className="w-3 h-3 animate-spin" /> : <AlertTriangle className="w-3 h-3" />}
+                          <span>Reject Deal</span>
+                        </button>
                       ) : (
-                        <CheckCircle2 className="w-3 h-3" />
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleLockDeal}
+                            disabled={lockingDeal}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs shadow-md shadow-emerald-600/30 transition-all hover:scale-[1.02] disabled:opacity-50"
+                            title="Lock deal at current price and mark customer Closed Won in Customers page & Dashboard"
+                          >
+                            {lockingDeal ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3 h-3" />
+                            )}
+                            <span>Lock Deal</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejectDeal()}
+                            disabled={rejectingDeal}
+                            className="flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-800 hover:bg-rose-950/80 hover:text-rose-300 hover:border-rose-500/40 text-slate-400 font-semibold text-xs border border-slate-700 transition-all disabled:opacity-50"
+                            title="Decline negotiation and reject deal"
+                          >
+                            {rejectingDeal ? <Loader2 className="w-3 h-3 animate-spin" /> : <span>Reject</span>}
+                          </button>
+                        </>
                       )}
-                      <span>Lock Deal</span>
-                    </button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -886,6 +1163,44 @@ export const ConversationsPage = () => {
                       className="px-3 py-1.5 text-xs font-semibold text-brand-300 hover:text-white bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 rounded-xl transition-all"
                     >
                       Dashboard →
+                    </Link>
+                  </div>
+                </div>
+              )}
+
+              {/* Deal Rejected (Rules Protected) Banner in Chat Stream */}
+              {isDealRejected && (
+                <div className="my-2 p-3.5 rounded-2xl bg-gradient-to-r from-rose-950/80 via-slate-900/95 to-red-950/80 border border-rose-500/40 shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs animate-fade-in">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center border border-rose-500/30 flex-shrink-0 shadow-inner">
+                      <ShieldAlert className="w-5 h-5 text-rose-400" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-white text-sm">Deal Rejected</span>
+                        <span className="text-[10px] font-mono text-rose-300 bg-rose-500/10 px-2 py-0.5 rounded-full border border-rose-500/30 font-semibold">
+                          Zero-Margin-Leak Guardrail Enforced
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 mt-0.5">
+                        {activeConv?.rejectedDealDetails?.reason || (isBelowFloorOffer
+                          ? `Customer offer of ₹${Number(convContext?.offeredPrice || currentPrice).toLocaleString('en-IN')} falls below authorized wholesale floor limit of ₹${floorPrice.toLocaleString('en-IN')}. Deal rejected to prevent negative gross profit.`
+                          : `Negotiation terms not mutually viable after discussion. Minimum wholesale margin defended.`)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0 self-end sm:self-auto">
+                    <Link
+                      to="/customers"
+                      className="px-3 py-1.5 text-xs font-semibold text-rose-300 hover:text-white bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 rounded-xl transition-all"
+                    >
+                      Customers Page →
+                    </Link>
+                    <Link
+                      to="/negotiations"
+                      className="px-3 py-1.5 text-xs font-semibold text-brand-300 hover:text-white bg-brand-500/15 hover:bg-brand-500/25 border border-brand-500/30 rounded-xl transition-all"
+                    >
+                      Negotiation Desk →
                     </Link>
                   </div>
                 </div>

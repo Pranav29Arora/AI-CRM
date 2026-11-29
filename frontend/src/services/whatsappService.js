@@ -76,6 +76,14 @@ export const whatsappService = {
     return res.data;
   },
 
+  async rejectDeal(id, { reason = null } = {}) {
+    const res = await apiRequest(`/whatsapp/conversations/${id}/reject-deal`, {
+      method: 'POST',
+      body: JSON.stringify({ reason })
+    });
+    return res.data;
+  },
+
   async simulateIncoming(data) {
     const res = await apiRequest('/whatsapp/simulate-incoming', {
       method: 'POST',

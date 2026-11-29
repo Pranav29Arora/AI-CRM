@@ -74,6 +74,7 @@ class DataService {
         }
         if (Array.isArray(data.conversations) && data.conversations.length > 0) {
           this.conversations = data.conversations;
+          this.conversations = this.getSortedConversations();
         }
         if (Array.isArray(data.reminders) && data.reminders.length > 0) {
           this.reminders = data.reminders;
@@ -938,9 +939,174 @@ class DataService {
     };
   }
 
+  /**
+   * Explicitly marks and records a deal as REJECTED when it violates wholesale margin rules,
+   * is unprofitable, or when the buyer refuses commercial terms.
+   * Updates customer leadStatus to "Deal Rejected", creates rejected negotiation audit entry,
+   * flags the conversation as isDealRejected, and saves to disk & Firestore.
+   */
+  async recordRejectedDeal({
+    customerId,
+    productId,
+    offeredPrice = null,
+    quantity = null,
+    conversationId = null,
+    reason = "Deal violates wholesale margin guardrails / unprofitable",
+    source = 'WhatsApp Desk'
+  }) {
+    const customer = this.customers.find(c => c.id === customerId);
+    if (!customer) {
+      throw new Error(`Customer ${customerId} not found.`);
+    }
+
+    const product = productId ? this.products.find(p => p.id === productId) : null;
+    const prodName = product ? product.name : (customer.interestedProducts?.[0]?.name || 'Consignment Lot');
+    const prodSku = product ? product.sku : (customer.interestedProducts?.[0]?.sku || '');
+    const offer = offeredPrice !== null && offeredPrice !== undefined ? Number(offeredPrice) : Number(customer.budget || 0);
+    const qty = Math.max(1, Number(quantity) || Number(customer.interestedProducts?.[0]?.quantity) || 1);
+    const cp = product ? Number(product.costPrice || 0) : 0;
+    const floor = product ? Number(product.absoluteLowerLimit || product.costPrice || 0) : 0;
+    const potentialProfit = (offer - cp) * qty;
+    const timestamp = new Date().toISOString();
+
+    // 1. Create or Update Negotiation with status "Rejected"
+    let neg = this.negotiations.find(n => n.customerId === customerId && (n.productId === productId || n.productName === prodName));
+    if (!neg) {
+      neg = {
+        id: `neg-${Date.now()}`,
+        customerId: customer.id,
+        customerName: customer.name,
+        productId: product ? product.id : (productId || ''),
+        productName: prodName,
+        currentOffer: offer,
+        quantity: qty,
+        costPrice: cp,
+        grossProfit: potentialProfit,
+        grossMargin: offer > 0 ? Number((((offer - cp) / offer) * 100).toFixed(2)) : 0,
+        status: "Rejected",
+        recommendation: "REJECT",
+        reasoning: reason,
+        rounds: 3,
+        createdAt: timestamp,
+        updatedAt: timestamp
+      };
+      this.negotiations.unshift(neg);
+    } else {
+      neg.status = "Rejected";
+      neg.recommendation = "REJECT";
+      neg.currentOffer = offer;
+      neg.quantity = qty;
+      neg.grossProfit = potentialProfit;
+      neg.grossMargin = offer > 0 ? Number((((offer - cp) / offer) * 100).toFixed(2)) : 0;
+      neg.reasoning = reason;
+      neg.updatedAt = timestamp;
+    }
+
+    // 2. Update Customer Record: leadStatus -> "Deal Rejected"
+    const dateFormatted = new Date().toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric'
+    });
+    const rejectionSummary = `❌ Deal Rejected via ${source}: ${qty} units of ${prodName} ${prodSku ? `(${prodSku}) ` : ''}@ offer ₹${offer.toLocaleString('en-IN')}/unit. Reason: ${reason} on ${dateFormatted}.`;
+
+    customer.leadStatus = "Deal Rejected";
+    customer.previousNegotiations = Math.max(1, (customer.previousNegotiations || 0) + 1);
+
+    if (!customer.notes || !customer.notes.trim()) {
+      customer.notes = rejectionSummary;
+    } else if (!customer.notes.includes('Deal Rejected')) {
+      customer.notes = `${customer.notes.trim()}\n\n${rejectionSummary}`;
+    }
+    customer.updatedAt = timestamp;
+
+    // 3. Update Conversation if applicable
+    let conversation = null;
+    if (conversationId) {
+      conversation = this.conversations.find(c => c.id === conversationId);
+      if (conversation) {
+        conversation.isDealClosed = false;
+        conversation.isDealRejected = true;
+        conversation.dealStatus = "Deal Rejected";
+        conversation.rejectedDealDetails = {
+          offeredPrice: offer,
+          floorPrice: floor,
+          quantity: qty,
+          reason,
+          productName: prodName,
+          rejectedAt: timestamp
+        };
+      }
+    }
+
+    // 4. Save to Disk and sync to Firestore
+    this.saveToDisk();
+
+    try {
+      const syncOps = [
+        setDoc(doc(db, 'customers', customer.id), customer, { merge: true }),
+        setDoc(doc(db, 'negotiations', neg.id), neg, { merge: true })
+      ];
+      if (conversation) {
+        syncOps.push(setDoc(doc(db, 'conversations', conversation.id), conversation, { merge: true }));
+      }
+      await Promise.all(syncOps);
+    } catch (err) {
+      console.warn('[Firestore Record Rejected Deal Sync Notice]:', err.message);
+    }
+
+    return {
+      success: true,
+      customer,
+      negotiation: neg,
+      conversation,
+      rejectionDetails: {
+        customerName: customer.name,
+        productName: prodName,
+        quantity: qty,
+        offeredPrice: offer,
+        floorPrice: floor,
+        reason,
+        rejectionSummary
+      }
+    };
+  }
+
   // --- Conversations & Messages ---
+  getConversationTimestamp(c) {
+    if (!c) return 0;
+    if (c.lastMessageTimestamp) {
+      const t = new Date(c.lastMessageTimestamp).getTime();
+      if (!isNaN(t) && t > 0) return t;
+    }
+    if (Array.isArray(c.messages) && c.messages.length > 0) {
+      const lastMsg = c.messages[c.messages.length - 1];
+      if (lastMsg && lastMsg.timestamp) {
+        const t = new Date(lastMsg.timestamp).getTime();
+        if (!isNaN(t) && t > 0) return t;
+      }
+    }
+    if (c.updatedAt) {
+      const t = new Date(c.updatedAt).getTime();
+      if (!isNaN(t) && t > 0) return t;
+    }
+    if (c.createdAt) {
+      const t = new Date(c.createdAt).getTime();
+      if (!isNaN(t) && t > 0) return t;
+    }
+    if (c.id && typeof c.id === 'string' && c.id.startsWith('conv-')) {
+      const num = Number(c.id.replace('conv-', ''));
+      if (!isNaN(num) && num > 1000000000000) return num;
+    }
+    return 0;
+  }
+
+  getSortedConversations() {
+    return [...this.conversations].sort((a, b) => this.getConversationTimestamp(b) - this.getConversationTimestamp(a));
+  }
+
   getAllConversations() {
-    return [...this.conversations];
+    return this.getSortedConversations();
   }
 
   getConversationById(id) {
@@ -974,6 +1140,14 @@ class DataService {
     conversation.messages.push(newMessage);
     conversation.lastMessage = newMessage.text;
     conversation.lastMessageTimestamp = newMessage.timestamp;
+    conversation.updatedAt = newMessage.timestamp;
+
+    // Immediately elevate active conversation to the top of the in-memory list
+    const idx = this.conversations.findIndex(c => c.id === conversationId);
+    if (idx > 0) {
+      this.conversations.splice(idx, 1);
+      this.conversations.unshift(conversation);
+    }
 
     this.saveLocalDB();
 

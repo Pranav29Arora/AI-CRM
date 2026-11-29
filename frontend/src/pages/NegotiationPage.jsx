@@ -1255,6 +1255,21 @@ export const NegotiationPage = () => {
                 </div>
               </div>
 
+              {/* Unprofitable / Rule Violation Rejection Banner */}
+              {evaluationResult.recommendation === 'REJECT' && (
+                <div className="p-3.5 rounded-2xl bg-gradient-to-r from-rose-950/80 via-slate-900/90 to-red-950/80 border border-rose-500/40 shadow-lg flex items-start gap-3 text-xs animate-fade-in">
+                  <div className="w-8 h-8 rounded-xl bg-rose-500/20 text-rose-400 flex items-center justify-center flex-shrink-0 border border-rose-500/30">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="font-bold text-rose-300 block">Deal Rejected • Violates Wholesale Margin Guardrails</span>
+                    <p className="text-slate-300 text-[11px] mt-0.5 leading-relaxed">
+                      This offer is strictly unprofitable or below the authorized distributor floor rate (₹{Number(evaluationResult.boundaries.absoluteLowerLimit).toLocaleString('en-IN')}). Deal approval is locked to defend business margin and prevent negative profit.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Profit & Margin Metrics Strip */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800/80 shadow-sm">

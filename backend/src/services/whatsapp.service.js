@@ -369,6 +369,7 @@ class WhatsAppService {
     );
 
     let closedDealResult = null;
+    let rejectedDealResult = null;
     const finalDealPrice = extractedOffer >= (product.absoluteLowerLimit || 0) ? extractedOffer : (evaluation?.suggestedCounterPrice || product.preferredMinPrice);
 
     if (!buyerRejected && (buyerAgreed || (aiConfirmed && evaluation?.canApprove)) && customer && product && finalDealPrice >= (product.absoluteLowerLimit || 0)) {
@@ -384,6 +385,24 @@ class WhatsAppService {
       } catch (closeErr) {
         console.warn('[Auto Deal Close Notice]:', closeErr.message);
       }
+    } else if (buyerRejected || (evaluation?.recommendation === 'REJECT' && /(no|nah|nahi|can't pay|cant pay|cannot pay|wont increase|won't increase|final offer|last price|too high|expensive|drop it|cancel)/i.test(lowerText))) {
+      // Automatic Deal Rejection when buyer refuses or insists on sub-floor unprofitable price
+      try {
+        const rejectionReason = buyerRejected
+          ? `Buyer refused commercial wholesale pricing terms ("${text.trim().slice(0, 80)}")`
+          : `Customer offer of ₹${extractedOffer.toLocaleString('en-IN')} is strictly below the authorized floor of ₹${(product.absoluteLowerLimit || product.costPrice).toLocaleString('en-IN')} (Unprofitable / Violates Rules)`;
+        rejectedDealResult = await dataService.recordRejectedDeal({
+          customerId: customer.id,
+          productId: product.id,
+          offeredPrice: extractedOffer,
+          quantity,
+          conversationId,
+          reason: rejectionReason,
+          source: 'WhatsApp Desk'
+        });
+      } catch (rejectErr) {
+        console.warn('[Auto Deal Reject Notice]:', rejectErr.message);
+      }
     }
 
     return {
@@ -393,8 +412,60 @@ class WhatsAppService {
       evaluation,
       aiStrategy,
       isDealClosed: !!closedDealResult,
-      closedDealResult
+      closedDealResult,
+      isDealRejected: !!rejectedDealResult,
+      rejectedDealResult
     };
+  }
+
+  /**
+   * Explicitly marks a deal as REJECTED from the WhatsApp Hub Desk UI.
+   * Updates customer leadStatus to "Deal Rejected", creates rejected negotiation entry,
+   * adds rejection announcement message to chat thread, and syncs across Customers & Dashboard.
+   */
+  async rejectDeal({ conversationId, reason = null }) {
+    const conversation = dataService.getConversationById(conversationId);
+    if (!conversation) {
+      const err = new Error(`Conversation ${conversationId} not found.`);
+      err.status = 404;
+      throw err;
+    }
+
+    const { customer, product, offeredPrice, quantity: defQty } = this.resolveProductAndCustomer(conversation);
+    if (!customer || !product) {
+      const err = new Error("Cannot reject deal: Customer or product not resolved.");
+      err.status = 400;
+      throw err;
+    }
+
+    const floor = Number(product.absoluteLowerLimit || product.costPrice || 0);
+    const offer = offeredPrice || conversation.rejectedDealDetails?.offeredPrice || product.costPrice;
+    const qty = defQty || 1;
+    const finalReason = reason || (offer < floor
+      ? `Offer of ₹${offer.toLocaleString('en-IN')} falls below authorized wholesale floor limit of ₹${floor.toLocaleString('en-IN')} (Unprofitable / Violates Margin Rules)`
+      : `Commercial terms not mutually viable after negotiation`);
+
+    const result = await dataService.recordRejectedDeal({
+      customerId: customer.id,
+      productId: product.id,
+      offeredPrice: offer,
+      quantity: qty,
+      conversationId,
+      reason: finalReason,
+      source: 'WhatsApp Desk'
+    });
+
+    const status = this.isLiveAvailable ? 'sent' : 'simulated';
+    await dataService.addMessageToConversation(conversationId, {
+      sender: 'salesperson',
+      text: `❌ DEAL REJECTED: ${finalReason}. Consignment lot closed without agreement to protect distribution margin guardrails.`,
+      status,
+      isAiGenerated: true,
+      tacticApplied: 'Deal Rejection & Margin Guardrail Protection',
+      evaluatedPrice: offer
+    });
+
+    return result;
   }
 
   /**

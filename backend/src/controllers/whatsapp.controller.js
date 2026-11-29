@@ -189,3 +189,21 @@ export const closeDeal = async (req, res, next) => {
     next(error);
   }
 };
+
+export const rejectDeal = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body || {};
+    const result = await whatsappService.rejectDeal({
+      conversationId: id,
+      reason
+    });
+    res.json({
+      success: true,
+      message: "Deal marked as Rejected to enforce margin guardrails.",
+      data: result
+    });
+  } catch (error) {
+    next(error);
+  }
+};
