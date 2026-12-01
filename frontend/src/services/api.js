@@ -9,7 +9,7 @@
 
 import { auth } from '../config/firebase.js';
 
-const BASE_URL = '/api';
+const BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
 function getActiveToken() {
   return localStorage.getItem('aicrm_token') || sessionStorage.getItem('aicrm_token') || null;
